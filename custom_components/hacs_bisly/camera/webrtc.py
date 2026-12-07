@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from webrtc_models import RTCIceCandidateInit
 
 from custom_components.hacs_bisly.const import LOGGER, WEBRTC_TURN_CREDENTIAL, WEBRTC_TURN_SERVERS, WEBRTC_TURN_USERNAME
-from homeassistant.components.camera.webrtc import WebRTCAnswer, WebRTCError, WebRTCSendMessage
+from homeassistant.components.camera.webrtc import WebRTCAnswer, WebRTCCandidate, WebRTCError, WebRTCSendMessage
 from homeassistant.core import callback
 
 try:
@@ -181,6 +181,23 @@ class _BislyWebRTCSession:
         if self._closed:
             return
 
+        # Trickle the HA-facing peer connection's local ICE candidates to the
+        # frontend so it can complete negotiation. aiortc does not emit
+        # icecandidate events, so the candidates are extracted from the
+        # internal aioice connection below.
+        for sdp_mid, idx, candidate in await self._gather_local_candidates(self._hpc):
+            if self._closed:
+                return
+            self.send_message(
+                WebRTCCandidate(
+                    RTCIceCandidateInit(
+                        candidate=candidate,
+                        sdp_mid=sdp_mid,
+                        sdp_m_line_index=idx,
+                    )
+                )
+            )
+
         # If an intercom call is ringing/active, bridge visitor audio into
         # this session's HA-facing peer connection (the frontend opened an
         # audio transceiver in recvonly).
@@ -315,53 +332,48 @@ class _BislyWebRTCSession:
         if self._closed:
             return
 
-        # Wait for ICE gathering to complete so candidates are available.
-        if self._bpc.iceGatheringState != "complete":
+        # aiortc never emits icecandidate events for local candidates, so
+        # extract them from the internal aioice Connection and trickle them
+        # to the Bisly videoserver individually — the same protocol its own
+        # app uses — instead of splicing them into the SDP text.
+        bisly_candidates = await self._gather_local_candidates(self._bpc)
+        if self._closed:
+            return
+        sent = 0
+        for sdp_mid, idx, candidate in bisly_candidates:
+            await self.client.send_videoserver_ice(
+                self._bid,
+                candidate=candidate,
+                sdp_mid=sdp_mid,
+                sdp_mline_index=idx,
+            )
+            sent += 1
+        if not sent:
+            LOGGER.debug("Bisly PC no local candidates extracted (session=%s)", self.session_id)
+
+    # ----------------------------------------------------------------
+
+    async def _gather_local_candidates(self, pc: RTCPeerConnection) -> list[tuple[str, int, str]]:
+        """Wait for ICE gathering and return (sdp_mid, mline_index, candidate) tuples."""
+        if pc.iceGatheringState != "complete":
             gather_event = asyncio.Event()
 
-            @self._bpc.on("icegatheringstatechange")
+            @pc.on("icegatheringstatechange")
             def _on_gathering_done() -> None:
-                if self._bpc and self._bpc.iceGatheringState == "complete":
+                if pc.iceGatheringState == "complete":
                     gather_event.set()
 
             await gather_event.wait()
 
-        if self._closed:
-            return
-
-        # aiortc never emits icecandidate events for local candidates, so
-        # extract them from the internal aioice Connection of each
-        # transceiver's ICE transport and trickle them to the Bisly
-        # videoserver individually — the same protocol its own app uses —
-        # instead of splicing them into the SDP text.
-        sent = 0
-        for idx, transceiver in enumerate(self._bpc.getTransceivers()):
+        candidates: list[tuple[str, int, str]] = []
+        for idx, transceiver in enumerate(pc.getTransceivers()):
             ice_transport = getattr(getattr(transceiver.receiver, "transport", None), "transport", None)
             conn = getattr(ice_transport, "_connection", None)
             if conn is None:
                 continue
             sdp_mid = transceiver.mid or str(idx)
-            for c in getattr(conn, "_local_candidates", []):
-                LOGGER.debug(
-                    "Bisly PC local candidate: %s %s:%s (session=%s)",
-                    c.type,
-                    c.host,
-                    c.port,
-                    self.session_id,
-                )
-                if self._closed:
-                    return
-                await self.client.send_videoserver_ice(
-                    self._bid,
-                    candidate=f"candidate:{c.to_sdp()}",
-                    sdp_mid=sdp_mid,
-                    sdp_mline_index=idx,
-                )
-                sent += 1
-        if not sent:
-            LOGGER.debug("Bisly PC no local candidates extracted (session=%s)", self.session_id)
-
-    # ----------------------------------------------------------------
+            candidates.extend((sdp_mid, idx, f"candidate:{c.to_sdp()}") for c in getattr(conn, "_local_candidates", []))
+        return candidates
 
     async def handle_candidate(self, c: Any) -> None:
         if self._closed or not self._hpc or not self._hpc.remoteDescription:
