@@ -165,6 +165,11 @@ WEBRTC_TURN_SERVERS: list[str] = [
 WEBRTC_TURN_USERNAME = "test"
 WEBRTC_TURN_CREDENTIAL = "test"
 
+# Bandwidth advertised in the SDP answer to the Bisly videoserver (kbps).
+# aiortc's createAnswer() emits no b=AS line, which makes the videoserver fall
+# back to a low default bitrate and therefore a low resolution.
+WEBRTC_VIDEO_BANDWIDTH_KBPS = 4000
+
 # Config entry data keys (username/password from homeassistant.const.CONF_USERNAME/CONF_PASSWORD)
 CONF_SERVER_ID = "server_id"
 CONF_USER_ID = "user_id"
