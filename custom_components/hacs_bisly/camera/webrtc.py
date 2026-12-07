@@ -13,7 +13,7 @@ import asyncio
 import base64
 import contextlib
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from webrtc_models import RTCIceCandidateInit
 
@@ -29,6 +29,7 @@ try:
         RTCIceServer,
         RTCPeerConnection,
         RTCSessionDescription,
+        VideoStreamTrack,
     )
 
     AIORTC_AVAILABLE = True
@@ -91,6 +92,28 @@ def _parse_ice(s: str, mid: str, idx: int) -> RTCIceCandidate:
         sdpMid=mid,
         sdpMLineIndex=idx,
     )
+
+
+class _SourceLoggingTrack(VideoStreamTrack):
+    """Logs the source video dimensions once, for resolution debugging."""
+
+    def __init__(self, source: VideoStreamTrack, session_id: str) -> None:
+        super().__init__()
+        self._source = source
+        self._session_id = session_id
+        self._logged = False
+
+    async def recv(self):
+        frame = await self._source.recv()
+        if not self._logged:
+            self._logged = True
+            LOGGER.info(
+                "Bisly source video frame: %sx%s (session=%s)",
+                getattr(frame, "width", "?"),
+                getattr(frame, "height", "?"),
+                self._session_id,
+            )
+        return frame
 
 
 class _BislyWebRTCSession:
@@ -211,7 +234,7 @@ class _BislyWebRTCSession:
         @self._bpc.on("track")
         def b_track(track: MediaStreamTrack) -> None:
             if track.kind == "video" and self._hpc and not self._closed and ha_sender:
-                ha_sender.replaceTrack(track)
+                ha_sender.replaceTrack(_SourceLoggingTrack(cast(VideoStreamTrack, track), self.session_id))
                 LOGGER.info("Bisly track bridged (session=%s)", self.session_id)
 
         @self._bpc.on("connectionstatechange")
