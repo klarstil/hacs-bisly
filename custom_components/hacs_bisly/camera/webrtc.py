@@ -17,13 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from webrtc_models import RTCIceCandidateInit
 
-from custom_components.hacs_bisly.const import (
-    LOGGER,
-    WEBRTC_TURN_CREDENTIAL,
-    WEBRTC_TURN_SERVERS,
-    WEBRTC_TURN_USERNAME,
-    WEBRTC_VIDEO_BANDWIDTH_KBPS,
-)
+from custom_components.hacs_bisly.const import LOGGER, WEBRTC_TURN_CREDENTIAL, WEBRTC_TURN_SERVERS, WEBRTC_TURN_USERNAME
 from homeassistant.components.camera.webrtc import WebRTCAnswer, WebRTCCandidate, WebRTCError, WebRTCSendMessage
 from homeassistant.core import callback
 
@@ -97,27 +91,6 @@ def _parse_ice(s: str, mid: str, idx: int) -> RTCIceCandidate:
         sdpMid=mid,
         sdpMLineIndex=idx,
     )
-
-
-def _inject_video_bandwidth(sdp: str, kbps: int) -> str:
-    """Inject a b=AS bandwidth line into the answer's video media section.
-
-    aiortc's createAnswer() emits no bandwidth constraint, which can make the
-    Bisly videoserver fall back to a low default bitrate and therefore a low
-    resolution. A b=AS line advertises how much the client can receive.
-    """
-    lines = [line.rstrip("\r") for line in sdp.splitlines()]
-    out: list[str] = []
-    in_video = False
-    injected = False
-    for line in lines:
-        out.append(line)
-        if line.startswith("m="):
-            in_video = line.startswith("m=video")
-        elif in_video and not injected and line.startswith("c="):
-            out.append(f"b=AS:{kbps}")
-            injected = True
-    return "\r\n".join(out)
 
 
 class _BislyWebRTCSession:
@@ -344,9 +317,10 @@ class _BislyWebRTCSession:
         # Send the plain answer immediately, before ICE gathering starts —
         # matching the Bisly app's own signaling flow, which trickles
         # candidates separately rather than embedding them in the SDP.
-        answer_sdp_text = _inject_video_bandwidth(bisly_answer.sdp, WEBRTC_VIDEO_BANDWIDTH_KBPS)
-        LOGGER.debug("Bisly SDP answer (session=%s):\n%s", self.session_id, answer_sdp_text)
-        answer_sdp = base64.b64encode(json.dumps({"sdp": answer_sdp_text, "type": bisly_answer.type}).encode()).decode()
+        LOGGER.debug("Bisly SDP answer (session=%s):\n%s", self.session_id, bisly_answer.sdp)
+        answer_sdp = base64.b64encode(
+            json.dumps({"sdp": bisly_answer.sdp, "type": bisly_answer.type}).encode()
+        ).decode()
         LOGGER.info(
             "Bisly SDP answer sending (session=%s, connection_id=%s, lines=%d)",
             self.session_id,
