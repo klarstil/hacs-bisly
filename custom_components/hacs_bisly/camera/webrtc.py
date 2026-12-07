@@ -344,14 +344,9 @@ class _BislyWebRTCSession:
         # Send the plain answer immediately, before ICE gathering starts —
         # matching the Bisly app's own signaling flow, which trickles
         # candidates separately rather than embedding them in the SDP.
-        answer_sdp = base64.b64encode(
-            json.dumps(
-                {
-                    "sdp": _inject_video_bandwidth(bisly_answer.sdp, WEBRTC_VIDEO_BANDWIDTH_KBPS),
-                    "type": bisly_answer.type,
-                }
-            ).encode()
-        ).decode()
+        answer_sdp_text = _inject_video_bandwidth(bisly_answer.sdp, WEBRTC_VIDEO_BANDWIDTH_KBPS)
+        LOGGER.debug("Bisly SDP answer (session=%s):\n%s", self.session_id, answer_sdp_text)
+        answer_sdp = base64.b64encode(json.dumps({"sdp": answer_sdp_text, "type": bisly_answer.type}).encode()).decode()
         LOGGER.info(
             "Bisly SDP answer sending (session=%s, connection_id=%s, lines=%d)",
             self.session_id,
